@@ -1,9 +1,13 @@
 /**
  * dsh-exit-guard —— Host 半边。
  *
- * 给浏览器半边提供两个只在本机 GUI 内使用的接口：
+ * 给浏览器半边提供三个只在本机 GUI 内使用的接口：
  *   GET  /api/dsh-exit-guard/status  查看现在还有没有对话/子智能体/任务在跑
  *   POST /api/dsh-exit-guard/exit    再检查一次；空闲才请求 launcher 优雅关停
+ *   POST /api/dsh-exit-guard/force   不看运行状态，直接请求 launcher 优雅关停
+ *
+ * /exit 与 /force 走同一条关停路径，区别只在退出前的忙碌检查：前者发现还有东西在跑
+ * 就返回 409 让界面劝阻，后者照关不误（并把这轮快照回给界面，说明打断了什么）。
  *
  * 关停走 launcher 提供的 `appExit(code)`（等同终端里 Ctrl+C 的那条有界关停路径：
  * 先 dispose 根 fiber，再退出进程），因此 Web 服务、后台任务、子进程都会按正常
@@ -66,9 +70,29 @@ function log(ctx, level, message, error) {
 }
 
 /**
+ * 请求 launcher 关停进程。先写响应，再等一个很短的宽限期才真正退出，
+ * 这样浏览器拿得到 200，界面能显示“正在关闭”。
+ * @param {object} ctx - Host 插件上下文。
+ * @param {import('node:http').ServerResponse} res - HTTP 响应。
+ * @param {object} snapshot - 退出前的运行状态快照。
+ * @returns {void}
+ */
+function scheduleExit(ctx, res, snapshot) {
+  sendJson(res, 200, { ok: true, exiting: true, forced: snapshot.busy ? true : undefined, snapshot })
+  const exit = ctx.get('appExit')
+  setTimeout(() => {
+    try {
+      exit(0)
+    } catch (error) {
+      log(ctx, 'error', 'dsh-exit-guard: 调用 appExit 失败', error)
+    }
+  }, EXIT_GRACE_MS)
+}
+
+/**
  * 挂载路由；返回清理函数由 ctx.effect 负责，插件卸载或热替换时一起撤销。
  * @param {object} ctx - Host 插件上下文。
- * @returns {() => void} 撤销两个路由的清理函数。
+ * @returns {() => void} 撤销三个路由的清理函数。
  */
 function mountRoutes(ctx) {
   let exiting = false
@@ -90,60 +114,69 @@ function mountRoutes(ctx) {
     },
   })
 
+  /**
+   * 两个退出路由共用的处理：准入、取快照、按 force 决定是否检查忙碌。
+   * @param {import('node:http').IncomingMessage} req - HTTP 请求。
+   * @param {import('node:http').ServerResponse} res - HTTP 响应。
+   * @param {boolean} force - true 时不看运行状态直接关停。
+   * @returns {Promise<void>} 响应写完即完成。
+   */
+  async function handleExit(req, res, force) {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method-not-allowed' })
+      return
+    }
+    if (!admitted(req)) {
+      // 没有准入头：可能不是本插件的按钮发来的请求，一律拒绝。
+      sendJson(res, 403, { error: 'forbidden' })
+      return
+    }
+    let snapshot
+    try {
+      snapshot = await buildSnapshot(ctx)
+    } catch (error) {
+      log(ctx, 'warn', 'dsh-exit-guard: 退出前检查失败', error)
+      sendJson(res, 500, { error: 'snapshot-failed', message: String((error && error.message) || error) })
+      return
+    }
+    if (!snapshot.exitSupported) {
+      sendJson(res, 501, {
+        error: 'exit-unsupported',
+        message: 'the launcher did not provide appExit; quit from the terminal instead',
+        snapshot,
+      })
+      return
+    }
+    if (!force && snapshot.busy) {
+      // 409：还有东西在跑，界面据此提示，不中断进程（强制退出路由不走这里）。
+      sendJson(res, 409, { error: 'busy', snapshot })
+      return
+    }
+    if (exiting) {
+      sendJson(res, 202, { ok: true, exiting: true, snapshot })
+      return
+    }
+    exiting = true
+    if (force && snapshot.busy) log(ctx, 'info', 'dsh-exit-guard: 强制退出，正在中断进行中的工作')
+    scheduleExit(ctx, res, snapshot)
+  }
+
   const offExit = ctx.webServer.register({
     kind: 'exact',
     path: '/api/dsh-exit-guard/exit',
-    handler: async (req, res) => {
-      if (req.method !== 'POST') {
-        sendJson(res, 405, { error: 'method-not-allowed' })
-        return
-      }
-      if (!admitted(req)) {
-        // 没有准入头：可能不是本插件的按钮发来的请求，一律拒绝。
-        sendJson(res, 403, { error: 'forbidden' })
-        return
-      }
-      let snapshot
-      try {
-        snapshot = await buildSnapshot(ctx)
-      } catch (error) {
-        log(ctx, 'warn', 'dsh-exit-guard: 退出前检查失败', error)
-        sendJson(res, 500, { error: 'snapshot-failed', message: String((error && error.message) || error) })
-        return
-      }
-      if (!snapshot.exitSupported) {
-        sendJson(res, 501, {
-          error: 'exit-unsupported',
-          message: 'the launcher did not provide appExit; quit from the terminal instead',
-          snapshot,
-        })
-        return
-      }
-      if (snapshot.busy) {
-        // 409：还有东西在跑，界面据此提示，不中断进程。
-        sendJson(res, 409, { error: 'busy', snapshot })
-        return
-      }
-      if (exiting) {
-        sendJson(res, 202, { ok: true, exiting: true, snapshot })
-        return
-      }
-      exiting = true
-      sendJson(res, 200, { ok: true, exiting: true, snapshot })
-      const exit = ctx.get('appExit')
-      setTimeout(() => {
-        try {
-          exit(0)
-        } catch (error) {
-          log(ctx, 'error', 'dsh-exit-guard: 调用 appExit 失败', error)
-        }
-      }, EXIT_GRACE_MS)
-    },
+    handler: (req, res) => handleExit(req, res, false),
+  })
+
+  const offForce = ctx.webServer.register({
+    kind: 'exact',
+    path: '/api/dsh-exit-guard/force',
+    handler: (req, res) => handleExit(req, res, true),
   })
 
   return () => {
     offStatus()
     offExit()
+    offForce()
   }
 }
 

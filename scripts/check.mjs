@@ -223,7 +223,7 @@ process.stdout.write('dsh-exit-guard host self-check\n')
     },
   })
   apply(ctx)
-  assert.equal(routes.size, 2)
+  assert.equal(routes.size, 3)
 
   const statusRoute = routes.get('/api/dsh-exit-guard/status')
   const exitRoute = routes.get('/api/dsh-exit-guard/exit')
@@ -256,7 +256,48 @@ process.stdout.write('dsh-exit-guard host self-check\n')
 
   effects.forEach((entry) => entry.off())
   assert.equal(routes.size, 0, '效果撤销后路由应全部移除')
-  ok('插件卸载撤销两个路由')
+  ok('插件卸载撤销全部路由')
+}
+
+// 9) /force：忙的时候也照退，并把快照回给界面；准入头同样必需。
+{
+  let running = true
+  const exits = []
+  const { ctx, routes } = createCtx({
+    appExit: (code) => exits.push(code),
+    agents: {
+      list: () => [agent({ id: 's-busy', status: running ? 'running' : 'idle', session: session('s-busy') })],
+    },
+  })
+  apply(ctx)
+  const forceRoute = routes.get('/api/dsh-exit-guard/force')
+  assert.ok(forceRoute !== undefined, '/force 路由应存在')
+
+  const wrongMethod = await invoke(forceRoute, 'GET')
+  assert.equal(wrongMethod.statusCode, 405)
+
+  const forged = await invoke(forceRoute, 'POST', {})
+  assert.equal(forged.statusCode, 403, '缺准入头应拒绝')
+
+  const busyForce = await invoke(forceRoute, 'POST')
+  assert.equal(busyForce.statusCode, 200, '强制退出不检查忙碌')
+  assert.equal(busyForce.body.exiting, true)
+  assert.equal(busyForce.body.forced, true, '应标明这次是强制退出')
+  assert.equal(busyForce.body.snapshot.busy, true, '应回传被中断的快照')
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.deepEqual(exits, [0], '忙碌时也应调用 appExit(0)')
+  ok('/force 忙时 200 + forced + 调用 appExit(0)，准入头必需')
+}
+
+// 10) 没有 appExit 时 /force 也返回 501，不擅自 process.exit。
+{
+  const { ctx, routes } = createCtx({ agents: { list: () => [] } })
+  apply(ctx)
+  const forceRoute = routes.get('/api/dsh-exit-guard/force')
+  const unsupported = await invoke(forceRoute, 'POST')
+  assert.equal(unsupported.statusCode, 501)
+  assert.equal(unsupported.body.error, 'exit-unsupported')
+  ok('/force 无 appExit 时 501')
 }
 
 process.stdout.write('\n' + passed + ' checks passed\n')
