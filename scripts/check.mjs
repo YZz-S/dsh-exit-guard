@@ -289,7 +289,40 @@ process.stdout.write('dsh-exit-guard host self-check\n')
   ok('/force 忙时 200 + forced + 调用 appExit(0)，准入头必需')
 }
 
-// 10) 没有 appExit 时 /force 也返回 501，不擅自 process.exit。
+// 10) 有 connection 服务时：无 cookie 的 POST 被拒，已登录 peer 才放行。
+{
+  const exits = []
+  const { ctx, routes } = createCtx({
+    appExit: (code) => exits.push(code),
+    agents: { list: () => [] },
+    connection: {
+      admit(request) {
+        const cookie = request.headers === undefined ? undefined : request.headers.cookie
+        return typeof cookie === 'string' && cookie.length > 0 ? { peer: { id: 'p' } } : { rejection: 401 }
+      },
+    },
+  })
+  apply(ctx)
+  const exitRoute = routes.get('/api/dsh-exit-guard/exit')
+  const forceRoute = routes.get('/api/dsh-exit-guard/force')
+
+  const anonymous = await invoke(exitRoute, 'POST')
+  assert.equal(anonymous.statusCode, 401, '没有登录 cookie 不能退出')
+  assert.equal(exits.length, 0)
+
+  const anonymousForce = await invoke(forceRoute, 'POST')
+  assert.equal(anonymousForce.statusCode, 401, '没有登录 cookie 也不能强制退出')
+  assert.equal(exits.length, 0)
+
+  // 已登录 peer（带 cookie）：走正常路径。
+  const authed = await invoke(forceRoute, 'POST', { 'x-dsh-exit-guard': '1', cookie: 'dsh=token' })
+  assert.equal(authed.statusCode, 200)
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.deepEqual(exits, [0])
+  ok('connection 核对：匿名 401，登录 peer 才允许关停')
+}
+
+// 11) 没有 appExit 时 /force 也返回 501，不擅自 process.exit。
 {
   const { ctx, routes } = createCtx({ agents: { list: () => [] } })
   apply(ctx)

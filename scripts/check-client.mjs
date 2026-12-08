@@ -103,19 +103,19 @@ function createClientCtx(services = {}) {
   return { ctx, injected, registered, effects }
 }
 
-// 1) 没有 locale 服务时也要能注册两个按钮 + 一个浮层。
+// 1) 没有 locale 服务时也要能注册一个侧栏按钮 + 一个浮层。
 {
   const { ctx, injected, registered, effects } = createClientCtx({})
   exportsObject.apply(ctx)
-  assert.deepEqual(injected.sort(), ['shell.overlay', 'sidebar.footer.action', 'sidebar.footer.action'])
-  assert.equal(registered.length, 3)
+  assert.deepEqual(injected.sort(), ['shell.overlay', 'sidebar.footer.action'])
+  assert.equal(registered.length, 2)
   const rows = registered.filter((entry) => entry.options.name === 'sidebar.footer.action')
+  assert.equal(rows.length, 1, '侧栏只保留一个退出按钮，强制退出在弹窗里')
+  assert.equal(rows[0].options.id, 'dsh-exit-guard')
   const overlay = registered.find((entry) => entry.options.name === 'shell.overlay')
-  assert.deepEqual(rows.map((entry) => entry.options.id).sort(), ['dsh-exit-guard', 'dsh-exit-guard-force'])
-  assert.ok(rows[0].options.order < rows[1].options.order, '普通退出排在强制退出前面')
   assert.equal(overlay.options.id, 'dsh-exit-guard-dialog')
   assert.equal(typeof overlay.component, 'function')
-  ok('注册两个侧栏按钮（退出 / 强制退出）与 shell.overlay')
+  ok('侧栏一个退出按钮 + shell.overlay 浮层')
   effects.forEach((entry) => typeof entry.off === 'function' && entry.off())
   ok('样式效果可撤销')
 }
@@ -206,9 +206,8 @@ function createClientCtx(services = {}) {
 
   const { ctx, registered } = createClientCtx({})
   exportsObject.apply(ctx)
-  let sidebar = registered.find((entry) => entry.options.id === 'dsh-exit-guard')
-  let forceRow = registered.find((entry) => entry.options.id === 'dsh-exit-guard-force')
-  let overlay = registered.find((entry) => entry.options.name === 'shell.overlay')
+  const sidebar = registered.find((entry) => entry.options.id === 'dsh-exit-guard')
+  const overlay = registered.find((entry) => entry.options.name === 'shell.overlay')
 
   // 点按钮（忙）：按钮 onClick 会跑 check()，store 随之变化；假 useState 每次重新读 store。
   const buttonTree = sidebar.component({ wide: false })
@@ -258,17 +257,12 @@ function createClientCtx(services = {}) {
   assert.ok(JSON.stringify(exitingTree).includes('正在关闭 DeepSeek Harness'), '退出请求后应显示正在关闭')
   ok('空闲分支：立即退出 → POST /exit → 正在关闭')
 
-  // 强制退出：用全新的插件实例（store 干净），不看 busy，确认后打 /force。
+  // 强制退出：入口在退出弹窗里。忙 → 弹窗列出在跑的东西 → 点「仍要强制退出」→ 打 /force。
   calls.length = 0
-  {
-    const fresh = createClientCtx({})
-    exportsObject.apply(fresh.ctx)
-    const freshForce = fresh.registered.find((entry) => entry.options.id === 'dsh-exit-guard-force')
-    const freshOverlay = fresh.registered.find((entry) => entry.options.name === 'shell.overlay')
-    forceRow = freshForce
-    overlay = freshOverlay
-    sidebar = fresh.registered.find((entry) => entry.options.id === 'dsh-exit-guard')
-  }
+  const fresh = createClientCtx({})
+  exportsObject.apply(fresh.ctx)
+  const freshSidebar = fresh.registered.find((entry) => entry.options.id === 'dsh-exit-guard')
+  const freshOverlay = fresh.registered.find((entry) => entry.options.name === 'shell.overlay')
   nextStatus = {
     checkedAt: Date.now(),
     busy: true,
@@ -277,24 +271,25 @@ function createClientCtx(services = {}) {
     counts: { pendingTasks: 0, activeSchedules: 0 },
   }
   nextExit = { status: 200, ok: true, body: { ok: true, exiting: true, forced: true } }
-  const forceTree = forceRow.component({ wide: true })
-  assert.equal(forceTree.props['aria-label'], '强制退出 DeepSeek Harness（不检查是否有对话在进行）')
-  forceTree.props.onClick()
+
+  freshSidebar.component({ wide: true }).props.onClick()
   await new Promise((resolve) => setTimeout(resolve, 30))
-  const confirmTree = overlay.component()
-  const confirmText = JSON.stringify(confirmTree)
-  assert.ok(confirmText.includes('强制退出 DeepSeek Harness？'), '应弹出强制退出确认')
-  assert.ok(confirmText.includes('不检查运行状态'), '应说明不检查运行状态')
-  assert.ok(confirmText.includes('整理周报'), '应列出将被中断的工作')
-  assert.equal(calls.filter((call) => call.method === 'POST').length, 0, '确认前不应发退出请求')
-  const confirmBtn = findButton(confirmTree, '强制退出')
-  assert.ok(confirmBtn !== null, '确认框应有「强制退出」按钮')
-  confirmBtn.props.onClick()
+  const busyDialog = freshOverlay.component()
+  const busyDialogText = JSON.stringify(busyDialog)
+  assert.ok(busyDialogText.includes('当前进程正在进行'), '忙时应提示进程仍在进行')
+  assert.ok(busyDialogText.includes('整理周报'), '应列出在跑的工作')
+  assert.ok(busyDialogText.includes('强制退出不检查运行状态'), '应说明强制退出会中断')
+  assert.equal(calls.filter((call) => call.method === 'POST').length, 0, '强制退出需要用户点按钮')
+
+  const forceBtn = findButton(busyDialog, '仍要强制退出')
+  assert.ok(forceBtn !== null, '忙对话框里应有「仍要强制退出」按钮')
+  forceBtn.props.onClick()
   await new Promise((resolve) => setTimeout(resolve, 30))
   const posts = calls.filter((call) => call.method === 'POST')
-  assert.equal(posts.length, 1, '确认后应发一次退出请求')
+  assert.equal(posts.length, 1, '点强制退出后应发一次退出请求')
   assert.ok(posts[0].url.endsWith('/api/dsh-exit-guard/force'), '强制退出应打 /force：' + posts[0].url)
-  ok('强制退出：busy 也确认后打 /force，不受忙碌限制')
+  assert.ok(JSON.stringify(freshOverlay.component()).includes('正在关闭 DeepSeek Harness'), '应进入正在关闭状态')
+  ok('强制退出在弹窗内：忙时点「仍要强制退出」直接打 /force')
 
   globalThis.fetch = previousFetch
 }

@@ -53,6 +53,29 @@ function admitted(req) {
 }
 
 /**
+ * 用 DSH 自己的连接服务核对请求是否来自已登录的浏览器 peer。
+ * 关停是破坏性操作，不能只靠自定义头：`dsh web` 可能绑定在 0.0.0.0，同网段的人
+ * 也能构造请求。服务不存在（非 web 场景）或核对本身出错时放行，保持插件可用。
+ * @param {object} ctx - Host 插件上下文。
+ * @param {import('node:http').IncomingMessage} req - HTTP 请求。
+ * @returns {401|403|undefined} 拒绝时返回状态码。
+ */
+function peerRejection(ctx, req) {
+  try {
+    const connection = typeof ctx.get === 'function' ? ctx.get('connection') : undefined
+    if (connection === undefined || typeof connection.admit !== 'function') return undefined
+    const admission = connection.admit({ headers: req.headers })
+    if (admission !== null && typeof admission === 'object' && 'rejection' in admission) {
+      return admission.rejection === 403 ? 403 : 401
+    }
+    return undefined
+  } catch (error) {
+    log(ctx, 'warn', 'dsh-exit-guard: 连接核对失败，按放行处理', error)
+    return undefined
+  }
+}
+
+/**
  * 记录一条可诊断的日志，不因为日志失败影响退出流程。
  * @param {object} ctx - Host 插件上下文。
  * @param {'info'|'warn'|'error'} level - 日志级别。
@@ -129,6 +152,12 @@ function mountRoutes(ctx) {
     if (!admitted(req)) {
       // 没有准入头：可能不是本插件的按钮发来的请求，一律拒绝。
       sendJson(res, 403, { error: 'forbidden' })
+      return
+    }
+    const rejection = peerRejection(ctx, req)
+    if (rejection !== undefined) {
+      // 不是已登录的浏览器 peer：拒绝关停请求。
+      sendJson(res, rejection, { error: 'unauthorized' })
       return
     }
     let snapshot
