@@ -167,6 +167,16 @@ function createClientCtx(services = {}) {
   ok('locale/zh.json 与 locale/en.json 元数据齐全')
 }
 
+// 3.5) 主题对比度回归：不允许把固定白字压在会变色的 token 背景上。
+{
+  assert.ok(!/color:\s*#fff(?:fff)?\b/i.test(source), '不要再写死 #fff 前景色（暗色主题下可能白底白字）')
+  assert.ok(source.includes('--dsw-alias-label-primary-foreground'), '主按钮前景色应成对使用 label-primary-foreground')
+  assert.ok(source.includes('--dsw-alias-button-primary-fill'), '主按钮填充应使用 button-primary-fill')
+  assert.ok(source.includes('dseg-btnDanger') && source.includes('--dsw-alias-state-error-primary'), '退出确认按钮应为红色危险样式')
+  assert.ok(/'\.dseg-row\{[^']*--dsw-alias-state-error-primary/.test(source), '侧栏退出行应使用错误色')
+  ok('主/危险按钮均使用主题 token，无写死白字')
+}
+
 // 4) 渲染冒烟：假 fetch 驱动 忙/空闲 两条分支，确认对话框内容与按钮不报错。
 {
   const calls = []

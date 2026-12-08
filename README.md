@@ -27,6 +27,12 @@
 
 侧栏折叠成 rail 时按钮只留电源图标；对话框渲染在 `shell.overlay` 浮层里，因此不会被侧栏滚出视口或裁切。
 
+## 外观与主题
+
+退出是破坏性动作，所以按钮用红色：侧栏行的文字和图标取 `--dsw-alias-state-error-primary`（浅色主题红 600 / 深色主题红 400），悬停用官方的 `--dsw-alias-interactive-bg-hover-danger`；弹窗里的「立即退出」用红色描边 + 红字（不靠白字压红底，两个主题都够对比度）。
+
+主按钮（忙碌提示里的「知道了」）填充 `--dsw-alias-button-primary-fill`、前景 `--dsw-alias-label-primary-foreground`：这两个 token 在暗色主题下会自动反转（近白底 + 近黑字），**不要再给主按钮写死 `#fff`**，否则暗色下就是白底白字。`scripts/check-client.mjs` 里有一条回归断言守着这一点。
+
 ## 接口
 
 - `GET /api/dsh-exit-guard/status` → 运行状态快照
