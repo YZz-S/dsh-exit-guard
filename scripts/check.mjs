@@ -5,8 +5,16 @@
  * 以及 /status 与 /exit 两个路由的状态码和 appExit 调用。
  */
 import assert from 'node:assert/strict'
+import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { buildSnapshot, agentRunning } from '../lib/status.js'
+import { planRestart } from '../lib/restart.js'
 import { apply } from '../index.js'
+
+// 自检不真的拉起新进程：只验证计划与路由行为。
+process.env.DSH_EXIT_GUARD_NO_SPAWN = '1'
+const FAKE_HOME = mkdtempSync(join(tmpdir(), 'dsh-exit-guard-test-'))
 
 let passed = 0
 function ok(label) {
@@ -20,12 +28,13 @@ function ok(label) {
  * @returns {{ctx: object, routes: Map<string, object>, effects: object[]}} 上下文与记录。
  */
 function createCtx(services = {}) {
+  const withHome = Object.assign({ profileContext: { home: FAKE_HOME } }, services)
   const routes = new Map()
   const effects = []
   const ctx = {
     logger: { info() {}, warn() {}, error() {} },
     get(name) {
-      return services[name]
+      return withHome[name]
     },
     effect(callback, label) {
       const off = callback()
@@ -223,7 +232,7 @@ process.stdout.write('dsh-exit-guard host self-check\n')
     },
   })
   apply(ctx)
-  assert.equal(routes.size, 3)
+  assert.equal(routes.size, 4)
 
   const statusRoute = routes.get('/api/dsh-exit-guard/status')
   const exitRoute = routes.get('/api/dsh-exit-guard/exit')
@@ -331,6 +340,72 @@ process.stdout.write('dsh-exit-guard host self-check\n')
   assert.equal(unsupported.statusCode, 501)
   assert.equal(unsupported.body.error, 'exit-unsupported')
   ok('/force 无 appExit 时 501')
+}
+
+// 12) 重启计划：命令行、日志、等待参数齐备。
+{
+  const { ctx } = createCtx({})
+  const plan = planRestart(ctx)
+  assert.equal(plan.ok, true, '当前运行方式应可重启：' + (plan.ok ? '' : plan.reason))
+  assert.equal(plan.execPath, process.execPath)
+  assert.ok(Array.isArray(plan.args) && plan.args.length > 0, '应能还原命令行参数')
+  assert.ok(plan.logPath.startsWith(FAKE_HOME), '日志应落在 DSH home 的 logs 下：' + plan.logPath)
+  assert.ok(existsSync(plan.logPath), '日志文件应已创建')
+  assert.ok(readFileSync(plan.logPath, 'utf8').includes('restart requested'), '日志应写下重启请求')
+  assert.equal(plan.parentPid, process.pid)
+  // argv 必须原样重放：自检脚本的入口就是 argv[1]，重启后仍应是同一条命令。
+  assert.equal(plan.args[0], process.argv[1], '重启命令的第一个参数应是原入口脚本')
+  assert.deepEqual(plan.args.slice(1), process.argv.slice(2), '其余参数应与原命令行一致')
+  assert.ok(plan.parentWaitMs > 0 && plan.pollMs > 0 && plan.settleMs >= 0)
+  ok('重启计划：可执行路径 + 参数 + 日志')
+}
+
+// 13) /restart：忙时 409、强制 200、匿名 401，且都调用 appExit(0)。
+{
+  let running = true
+  const exits = []
+  const { ctx, routes } = createCtx({
+    appExit: (code) => exits.push(code),
+    connection: {
+      admit(request) {
+        const cookie = request.headers === undefined ? undefined : request.headers.cookie
+        return typeof cookie === 'string' && cookie.length > 0 ? { peer: { id: 'p' } } : { rejection: 401 }
+      },
+    },
+    agents: {
+      list: () => [agent({ id: 's-busy', status: running ? 'running' : 'idle', session: session('s-busy') })],
+    },
+  })
+  apply(ctx)
+  const restartRoute = routes.get('/api/dsh-exit-guard/restart')
+  assert.ok(restartRoute !== undefined, '/restart 路由应存在')
+
+  const wrongMethod = await invoke(restartRoute, 'GET')
+  assert.equal(wrongMethod.statusCode, 405)
+
+  const forged = await invoke(restartRoute, 'POST', {})
+  assert.equal(forged.statusCode, 403, '缺准入头应拒绝')
+
+  const anonymous = await invoke(restartRoute, 'POST')
+  assert.equal(anonymous.statusCode, 401, '未登录 peer 应拒绝')
+
+  const busy = await invoke(restartRoute, 'POST', { 'x-dsh-exit-guard': '1', cookie: 'dsh=t' })
+  assert.equal(busy.statusCode, 409, '有对话在跑时普通重启应被拒')
+  assert.equal(exits.length, 0)
+
+  // ?force=1：不检查忙碌。
+  const forced = await invoke(
+    { handler: (req, res) => restartRoute.handler({ ...req, url: '/api/dsh-exit-guard/restart?force=1' }, res) },
+    'POST',
+    { 'x-dsh-exit-guard': '1', cookie: 'dsh=t' },
+  )
+  assert.equal(forced.statusCode, 200, '强制重启应成功')
+  assert.equal(forced.body.restarting, true)
+  assert.equal(forced.body.forced, true)
+  assert.ok(typeof forced.body.logPath === 'string' && forced.body.logPath.length > 0, '应回传日志路径')
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.deepEqual(exits, [0], '重启后应调用 appExit(0)')
+  ok('/restart 忙时 409、?force=1 时 200 并 appExit(0)，准入与登录核对生效')
 }
 
 process.stdout.write('\n' + passed + ' checks passed\n')

@@ -103,19 +103,21 @@ function createClientCtx(services = {}) {
   return { ctx, injected, registered, effects }
 }
 
-// 1) 没有 locale 服务时也要能注册一个侧栏按钮 + 一个浮层。
+// 1) 没有 locale 服务时也要能注册侧栏按钮（退出/重启）+ 一个浮层。
 {
   const { ctx, injected, registered, effects } = createClientCtx({})
   exportsObject.apply(ctx)
-  assert.deepEqual(injected.sort(), ['shell.overlay', 'sidebar.footer.action'])
-  assert.equal(registered.length, 2)
+  assert.deepEqual(injected.sort(), ['shell.overlay', 'sidebar.footer.action', 'sidebar.footer.action'])
+  assert.equal(registered.length, 3)
   const rows = registered.filter((entry) => entry.options.name === 'sidebar.footer.action')
-  assert.equal(rows.length, 1, '侧栏只保留一个退出按钮，强制退出在弹窗里')
-  assert.equal(rows[0].options.id, 'dsh-exit-guard')
+  assert.deepEqual(rows.map((entry) => entry.options.id).sort(), ['dsh-exit-guard', 'dsh-exit-guard-restart'])
+  const exitRow = rows.find((entry) => entry.options.id === 'dsh-exit-guard')
+  const restartRow = rows.find((entry) => entry.options.id === 'dsh-exit-guard-restart')
+  assert.ok(exitRow.options.order < restartRow.options.order, '退出排在重启前面')
   const overlay = registered.find((entry) => entry.options.name === 'shell.overlay')
   assert.equal(overlay.options.id, 'dsh-exit-guard-dialog')
   assert.equal(typeof overlay.component, 'function')
-  ok('侧栏一个退出按钮 + shell.overlay 浮层')
+  ok('侧栏退出 + 重启两个按钮 + shell.overlay 浮层')
   effects.forEach((entry) => typeof entry.off === 'function' && entry.off())
   ok('样式效果可撤销')
 }
@@ -207,6 +209,7 @@ function createClientCtx(services = {}) {
   const { ctx, registered } = createClientCtx({})
   exportsObject.apply(ctx)
   const sidebar = registered.find((entry) => entry.options.id === 'dsh-exit-guard')
+  const restartRow = registered.find((entry) => entry.options.id === 'dsh-exit-guard-restart')
   const overlay = registered.find((entry) => entry.options.name === 'shell.overlay')
 
   // 点按钮（忙）：按钮 onClick 会跑 check()，store 随之变化；假 useState 每次重新读 store。
@@ -290,6 +293,37 @@ function createClientCtx(services = {}) {
   assert.ok(posts[0].url.endsWith('/api/dsh-exit-guard/force'), '强制退出应打 /force：' + posts[0].url)
   assert.ok(JSON.stringify(freshOverlay.component()).includes('正在关闭 DeepSeek Harness'), '应进入正在关闭状态')
   ok('强制退出在弹窗内：忙时点「仍要强制退出」直接打 /force')
+
+  // 重启：点重启按钮 → 空闲 → 立即重启 → POST /restart，并显示“正在重启”。
+  calls.length = 0
+  {
+    const fresh = createClientCtx({})
+    exportsObject.apply(fresh.ctx)
+    const freshRestart = fresh.registered.find((entry) => entry.options.id === 'dsh-exit-guard-restart')
+    const freshOverlay = fresh.registered.find((entry) => entry.options.name === 'shell.overlay')
+    nextStatus = { checkedAt: Date.now(), busy: false, exitSupported: true, groups: {}, counts: { pendingTasks: 0, activeSchedules: 0 } }
+    nextExit = { status: 200, ok: true, body: { ok: true, restarting: true, logPath: '/tmp/restart.log' } }
+
+    const restartTree = freshRestart.component({ wide: true })
+    assert.equal(restartTree.props['aria-label'], '重启 DeepSeek Harness')
+    assert.equal(restartTree.children[1].children[0], '重启')
+    restartTree.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    const idleDialog = JSON.stringify(freshOverlay.component())
+    assert.ok(idleDialog.includes('即将重启'), '空闲时应提示即将重启')
+    assert.ok(idleDialog.includes('立即重启'), '应给出「立即重启」按钮')
+    assert.equal(calls.filter((call) => call.method === 'POST').length, 0, '自动重启前不应先发请求')
+
+    const restartBtn = findButton(freshOverlay.component(), '立即重启')
+    assert.ok(restartBtn !== null, '空闲重启对话框应有「立即重启」')
+    restartBtn.props.onClick()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    const posts = calls.filter((call) => call.method === 'POST')
+    assert.equal(posts.length, 1, '应发一次重启请求')
+    assert.ok(posts[0].url.endsWith('/api/dsh-exit-guard/restart'), '应打 /restart：' + posts[0].url)
+    assert.ok(JSON.stringify(freshOverlay.component()).includes('正在重启 DeepSeek Harness'), '应显示正在重启')
+    ok('重启：空闲 → 立即重启 → POST /restart → 正在重启')
+  }
 
   globalThis.fetch = previousFetch
 }

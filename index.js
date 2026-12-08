@@ -5,6 +5,7 @@
  *   GET  /api/dsh-exit-guard/status  查看现在还有没有对话/子智能体/任务在跑
  *   POST /api/dsh-exit-guard/exit    再检查一次；空闲才请求 launcher 优雅关停
  *   POST /api/dsh-exit-guard/force   不看运行状态，直接请求 launcher 优雅关停
+ *   POST /api/dsh-exit-guard/restart 关停后用同一条命令行重新拉起 dsh（?force=1 跳过忙碌检查）
  *
  * /exit 与 /force 走同一条关停路径，区别只在退出前的忙碌检查：前者发现还有东西在跑
  * 就返回 409 让界面劝阻，后者照关不误（并把这轮快照回给界面，说明打断了什么）。
@@ -14,6 +15,7 @@
  * 关闭顺序收尾；拿不到 appExit 时不会自作主张 process.exit，而是返回 501。
  */
 import { buildSnapshot } from './lib/status.js'
+import { launchRestart, planRestart } from './lib/restart.js'
 
 export const name = 'dsh-exit-guard'
 export const inject = ['webServer']
@@ -202,10 +204,93 @@ function mountRoutes(ctx) {
     handler: (req, res) => handleExit(req, res, true),
   })
 
+  /**
+   * 重启：和退出共用准入与忙碌检查，区别是关停前先安排好“接力”进程。
+   * @param {import('node:http').IncomingMessage} req - HTTP 请求。
+   * @param {import('node:http').ServerResponse} res - HTTP 响应。
+   * @param {boolean} force - true 时不看运行状态直接重启。
+   * @returns {Promise<void>} 响应写完即完成。
+   */
+  async function handleRestart(req, res, force) {
+    if (req.method !== 'POST') {
+      sendJson(res, 405, { error: 'method-not-allowed' })
+      return
+    }
+    if (!admitted(req)) {
+      sendJson(res, 403, { error: 'forbidden' })
+      return
+    }
+    const rejection = peerRejection(ctx, req)
+    if (rejection !== undefined) {
+      sendJson(res, rejection, { error: 'unauthorized' })
+      return
+    }
+    let snapshot
+    try {
+      snapshot = await buildSnapshot(ctx)
+    } catch (error) {
+      log(ctx, 'warn', 'dsh-exit-guard: 重启前检查失败', error)
+      snapshot = null
+    }
+    if (typeof ctx.get('appExit') !== 'function') {
+      sendJson(res, 501, {
+        error: 'exit-unsupported',
+        message: 'the launcher did not provide appExit; restart from the terminal instead',
+        snapshot,
+      })
+      return
+    }
+    if (!force && snapshot !== null && snapshot.busy) {
+      sendJson(res, 409, { error: 'busy', snapshot })
+      return
+    }
+    if (exiting) {
+      sendJson(res, 202, { ok: true, restarting: true, snapshot })
+      return
+    }
+    const plan = planRestart(ctx)
+    if (!plan.ok) {
+      sendJson(res, 501, { error: 'restart-unsupported', message: plan.reason, snapshot })
+      return
+    }
+    exiting = true
+    const launched = launchRestart(plan)
+    if (!launched.started && launched.reason !== 'spawn-disabled') {
+      // 接力进程都没起来：不要退出，否则就真停了。
+      exiting = false
+      sendJson(res, 500, { error: 'restart-failed', message: launched.reason, logPath: plan.logPath, snapshot })
+      return
+    }
+    log(ctx, 'info', 'dsh-exit-guard: 重启接力进程已启动，日志 ' + plan.logPath)
+    sendJson(res, 200, {
+      ok: true,
+      restarting: true,
+      forced: force && snapshot !== null && snapshot.busy ? true : undefined,
+      logPath: plan.logPath,
+      command: [plan.execPath, ...plan.args].join(' '),
+      snapshot,
+    })
+    const exit = ctx.get('appExit')
+    setTimeout(() => {
+      try {
+        exit(0)
+      } catch (error) {
+        log(ctx, 'error', 'dsh-exit-guard: 重启时调用 appExit 失败', error)
+      }
+    }, EXIT_GRACE_MS)
+  }
+
+  const offRestart = ctx.webServer.register({
+    kind: 'exact',
+    path: '/api/dsh-exit-guard/restart',
+    handler: (req, res) => handleRestart(req, res, String(req.url || '').includes('force=1')),
+  })
+
   return () => {
     offStatus()
     offExit()
     offForce()
+    offRestart()
   }
 }
 
