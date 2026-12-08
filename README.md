@@ -32,6 +32,8 @@
 - `GET /api/dsh-exit-guard/status` → 运行状态快照
 - `POST /api/dsh-exit-guard/exit` → 再检查一次；空闲返回 200 并关停，忙返回 409 和快照，启动器没有退出入口时返回 501
 
+两个请求都带 `x-dsh-exit-guard: 1`；`POST /exit` 缺这个头直接 403。这样同机其它网页即使能往 `127.0.0.1:3080` 发简单请求，也关不掉进程（跨站自定义头过不了预检）。
+
 ## 限制
 
 - 关停依赖启动器提供的 `appExit`（`dsh web`、`dsh headless` 和桌面外壳都会提供）。拿不到时**不会**自行 `process.exit`，弹窗会说明请在终端停止。

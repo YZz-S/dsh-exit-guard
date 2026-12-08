@@ -68,9 +68,10 @@ function agent(init) {
  * 调一次路由，返回 { statusCode, body }。
  * @param {object} route - 路由注册项。
  * @param {string} method - HTTP 方法。
+ * @param {object} [headers] - 请求头。
  * @returns {Promise<{statusCode: number, body: any}>} 结果。
  */
-function invoke(route, method) {
+function invoke(route, method, headers = { 'x-dsh-exit-guard': '1' }) {
   return new Promise((resolve, reject) => {
     const res = {
       statusCode: 0,
@@ -88,7 +89,7 @@ function invoke(route, method) {
       },
     }
     try {
-      Promise.resolve(route.handler({ method, url: '/', headers: {} }, res)).catch(reject)
+      Promise.resolve(route.handler({ method, url: '/', headers }, res)).catch(reject)
     } catch (error) {
       reject(error)
     }
@@ -239,6 +240,11 @@ process.stdout.write('dsh-exit-guard host self-check\n')
   assert.equal(busyExit.body.error, 'busy')
   assert.equal(exits.length, 0, '忙的时候不能退出')
   ok('/status 200 + /exit 忙时 409 且不退出')
+
+  const forged = await invoke(exitRoute, 'POST', {})
+  assert.equal(forged.statusCode, 403, '缺准入头应拒绝')
+  assert.equal(exits.length, 0, '缺准入头时不能退出')
+  ok('/exit 缺准入头时 403')
 
   running = false
   const idleExit = await invoke(exitRoute, 'POST')

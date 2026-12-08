@@ -16,6 +16,8 @@ export const inject = ['webServer']
 
 /** 先让浏览器把响应读完，再开始关停。 */
 const EXIT_GRACE_MS = 400
+/** POST /exit 的准入头：跨站请求带不上自定义头（预检过不去），本地页面才发得出来。 */
+const GUARD_HEADER = 'x-dsh-exit-guard'
 
 /**
  * 写一个 JSON 响应。
@@ -34,6 +36,16 @@ function sendJson(res, status, body) {
   }
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   res.end(payload)
+}
+
+/**
+ * 判断请求是否带上了本插件的准入头。
+ * @param {import('node:http').IncomingMessage} req - HTTP 请求。
+ * @returns {boolean} 带上了为 true。
+ */
+function admitted(req) {
+  const value = req.headers === undefined ? undefined : req.headers[GUARD_HEADER]
+  return typeof value === 'string' && value.length > 0
 }
 
 /**
@@ -84,6 +96,11 @@ function mountRoutes(ctx) {
     handler: async (req, res) => {
       if (req.method !== 'POST') {
         sendJson(res, 405, { error: 'method-not-allowed' })
+        return
+      }
+      if (!admitted(req)) {
+        // 没有准入头：可能不是本插件的按钮发来的请求，一律拒绝。
+        sendJson(res, 403, { error: 'forbidden' })
         return
       }
       let snapshot

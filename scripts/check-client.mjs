@@ -185,7 +185,9 @@ function createClientCtx(services = {}) {
   let nextExit = { status: 200, ok: true, body: { ok: true, exiting: true } }
   const previousFetch = globalThis.fetch
   globalThis.fetch = async (url, init) => {
-    calls.push({ url: String(url), method: (init && init.method) || 'GET' })
+    const headers = (init && init.headers) || {}
+    calls.push({ url: String(url), method: (init && init.method) || 'GET', guard: headers['x-dsh-exit-guard'] })
+    assert.equal(headers['x-dsh-exit-guard'], '1', '每个请求都要带准入头')
     if (String(url).endsWith('/status')) {
       return { ok: true, status: 200, json: async () => nextStatus }
     }
