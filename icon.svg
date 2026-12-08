@@ -1,0 +1,14 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path d="M24.01 11.99A8.5 8.5 0 1 1 11.99 11.99" stroke="url(#exitRing)" stroke-width="3" stroke-linecap="round" />
+  <path d="M18 8.9V17.3" stroke="url(#exitStem)" stroke-width="3" stroke-linecap="round" />
+  <defs>
+    <linearGradient id="exitRing" x1="9.8" y1="10.4" x2="26.2" y2="27.2" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7CB7FF" />
+      <stop offset="1" stop-color="#145AF3" />
+    </linearGradient>
+    <linearGradient id="exitStem" x1="18" y1="8.9" x2="18" y2="17.3" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#45D9E7" />
+      <stop offset="1" stop-color="#3E8BFF" />
+    </linearGradient>
+  </defs>
+</svg>

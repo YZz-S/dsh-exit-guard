@@ -1,0 +1,256 @@
+/**
+ * 离线自检：用假 ctx 直接跑 Host 半边的判定与路由，不需要启动 DSH。
+ *   node scripts/check.mjs
+ * 覆盖：空闲/对话/子智能体/后台任务/团队任务/定时任务的判定，
+ * 以及 /status 与 /exit 两个路由的状态码和 appExit 调用。
+ */
+import assert from 'node:assert/strict'
+import { buildSnapshot, agentRunning } from '../lib/status.js'
+import { apply } from '../index.js'
+
+let passed = 0
+function ok(label) {
+  passed += 1
+  process.stdout.write('  ✓ ' + label + '\n')
+}
+
+/**
+ * 造一个够用的假 Host 上下文。
+ * @param {object} [services] - ctx.get() 能取到的服务。
+ * @returns {{ctx: object, routes: Map<string, object>, effects: object[]}} 上下文与记录。
+ */
+function createCtx(services = {}) {
+  const routes = new Map()
+  const effects = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    get(name) {
+      return services[name]
+    },
+    effect(callback, label) {
+      const off = callback()
+      effects.push({ label, off })
+      return () => {}
+    },
+    webServer: {
+      register(route) {
+        if (routes.has(route.path)) throw new Error('duplicate route ' + route.path)
+        routes.set(route.path, route)
+        return () => {
+          routes.delete(route.path)
+        }
+      },
+    },
+  }
+  return { ctx, routes, effects }
+}
+
+/**
+ * 假会话。
+ * @param {string} id - 会话 id。
+ * @param {object} [header] - 额外头部字段。
+ * @returns {object} Session 形状的对象。
+ */
+function session(id, header = {}) {
+  return { id, header: Object.assign({ id }, header) }
+}
+
+/**
+ * 假 Agent。
+ * @param {object} init - id/status/session/...
+ * @returns {object} Agent 形状的对象。
+ */
+function agent(init) {
+  return Object.assign({ status: 'idle' }, init)
+}
+
+/**
+ * 调一次路由，返回 { statusCode, body }。
+ * @param {object} route - 路由注册项。
+ * @param {string} method - HTTP 方法。
+ * @returns {Promise<{statusCode: number, body: any}>} 结果。
+ */
+function invoke(route, method) {
+  return new Promise((resolve, reject) => {
+    const res = {
+      statusCode: 0,
+      writeHead(status) {
+        this.statusCode = status
+      },
+      end(payload) {
+        let body = null
+        try {
+          body = payload ? JSON.parse(payload) : null
+        } catch (error) {
+          body = payload
+        }
+        resolve({ statusCode: this.statusCode, body })
+      },
+    }
+    try {
+      Promise.resolve(route.handler({ method, url: '/', headers: {} }, res)).catch(reject)
+    } catch (error) {
+      reject(error)
+    }
+  })
+}
+
+process.stdout.write('dsh-exit-guard host self-check\n')
+
+// 1) 什么都没有：可以退出。
+{
+  const { ctx } = createCtx({ appExit: () => {} })
+  const snapshot = await buildSnapshot(ctx)
+  assert.equal(snapshot.busy, false)
+  assert.equal(snapshot.exitSupported, true)
+  assert.equal(snapshot.groups.turn.total, 0)
+  ok('空闲时 busy=false')
+}
+
+// 2) 主对话在跑：阻止退出，并带上标题。
+{
+  const rootSession = session('s-root')
+  const { ctx } = createCtx({
+    agents: {
+      list: () => [agent({ id: 's-root', status: 'running', session: rootSession })],
+      turnBoundaryOf: () => ({ openTurnStartSeq: 1 }),
+    },
+    sessionTitle: { get: () => ({ title: '整理周报' }) },
+  })
+  const snapshot = await buildSnapshot(ctx)
+  assert.equal(snapshot.busy, true)
+  assert.equal(snapshot.groups.turn.total, 1)
+  assert.equal(snapshot.groups.turn.items[0].label, '整理周报')
+  ok('主对话 running 时 busy=true 且带标题')
+}
+
+// 3) 子智能体在跑：归到 subagent 分组，不混进主对话。
+{
+  const childSession = session('s-child', { parentSession: 's-root', origin: 'subagent' })
+  const { ctx } = createCtx({
+    agents: { list: () => [agent({ id: 's-child', status: 'running', session: childSession })] },
+  })
+  const snapshot = await buildSnapshot(ctx)
+  assert.equal(snapshot.groups.turn.total, 0)
+  assert.equal(snapshot.groups.subagent.total, 1)
+  assert.equal(snapshot.groups.subagent.items[0].id, 's-child')
+  ok('子智能体 running 归入 subagent 分组')
+}
+
+// 4) status 读不到时退化用未闭合 turn。
+{
+  const rootSession = session('s-x')
+  const services = {
+    agents: { turnBoundaryOf: () => ({ openTurnStartSeq: 7 }) },
+    sessions: { get: () => rootSession },
+  }
+  const ctx = { get: (name) => services[name] }
+  assert.equal(agentRunning(ctx, { id: 's-x' }), true)
+  services.agents.turnBoundaryOf = () => ({ openTurnStartSeq: null })
+  assert.equal(agentRunning(ctx, { id: 's-x' }), false)
+  ok('status 缺失时用 turn 边界退化判定')
+}
+
+// 5) 后台任务：按 owner 查出运行中的任务，已完成的不算。
+{
+  const owner = 's-owner'
+  const baseSession = session(owner)
+  const jobs = {
+    list(caller) {
+      const all = [
+        { id: 'job-run', kind: 'bash', label: 'npm test', owner, status: 'running' },
+        { id: 'job-done', kind: 'bash', label: 'npm build', owner, status: 'completed' },
+        { id: 'job-orphan', kind: 'bash', label: 'sleep 9', owner: undefined, status: 'stopping' },
+      ]
+      if (caller === undefined) return all.filter((job) => job.owner === undefined)
+      return all.filter((job) => job.owner === undefined || job.owner === caller)
+    },
+  }
+  const { ctx } = createCtx({ jobs, sessions: { list: () => [baseSession] } })
+  const snapshot = await buildSnapshot(ctx)
+  assert.equal(snapshot.busy, true)
+  assert.equal(snapshot.groups.job.total, 2)
+  const ids = snapshot.groups.job.items.map((item) => item.id).sort()
+  assert.deepEqual(ids, ['job-orphan', 'job-run'])
+  ok('后台任务只统计 running/stopping')
+}
+
+// 6) 团队任务：in_progress 阻止退出，pending 只计数。
+{
+  const lead = session('s-lead')
+  const { ctx } = createCtx({
+    agents: { list: () => [agent({ id: 's-lead', status: 'idle', session: lead })] },
+    agentTeams: {
+      isEnabled: () => true,
+      listTasks: () => [
+        { id: 't1', subject: '写测试', status: 'in_progress', ownerName: 'reviewer' },
+        { id: 't2', subject: '补文档', status: 'pending' },
+        { id: 't3', subject: '已完成的', status: 'completed' },
+      ],
+    },
+  })
+  const snapshot = await buildSnapshot(ctx)
+  assert.equal(snapshot.groups.teamTask.total, 1)
+  assert.equal(snapshot.groups.teamTask.items[0].label, '写测试')
+  assert.equal(snapshot.groups.teamTask.items[0].owner, 'reviewer')
+  assert.equal(snapshot.counts.pendingTasks, 1)
+  assert.equal(snapshot.busy, true)
+  ok('团队任务 in_progress 阻止退出，pending 只提示')
+}
+
+// 7) 定时任务与“没有 appExit”的判定。
+{
+  const { ctx } = createCtx({
+    schedule: { catalog: async () => [{ status: 'active' }, { status: 'ended' }, { status: 'active' }] },
+  })
+  const snapshot = await buildSnapshot(ctx)
+  assert.equal(snapshot.counts.activeSchedules, 2)
+  assert.equal(snapshot.exitSupported, false)
+  assert.equal(snapshot.busy, false)
+  ok('激活定时任务计数 + 无 appExit 时 exitSupported=false')
+}
+
+// 8) 路由：/status 只接受 GET；/exit 忙时 409、空闲时 200 并调用 appExit。
+{
+  const rootSession = session('s-busy')
+  let running = true
+  const exits = []
+  const { ctx, routes, effects } = createCtx({
+    appExit: (code) => exits.push(code),
+    agents: {
+      list: () => [agent({ id: 's-busy', status: running ? 'running' : 'idle', session: rootSession })],
+    },
+  })
+  apply(ctx)
+  assert.equal(routes.size, 2)
+
+  const statusRoute = routes.get('/api/dsh-exit-guard/status')
+  const exitRoute = routes.get('/api/dsh-exit-guard/exit')
+
+  const wrongMethod = await invoke(statusRoute, 'POST')
+  assert.equal(wrongMethod.statusCode, 405)
+
+  const busyStatus = await invoke(statusRoute, 'GET')
+  assert.equal(busyStatus.statusCode, 200)
+  assert.equal(busyStatus.body.busy, true)
+
+  const busyExit = await invoke(exitRoute, 'POST')
+  assert.equal(busyExit.statusCode, 409)
+  assert.equal(busyExit.body.error, 'busy')
+  assert.equal(exits.length, 0, '忙的时候不能退出')
+  ok('/status 200 + /exit 忙时 409 且不退出')
+
+  running = false
+  const idleExit = await invoke(exitRoute, 'POST')
+  assert.equal(idleExit.statusCode, 200)
+  assert.equal(idleExit.body.exiting, true)
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  assert.deepEqual(exits, [0], '空闲时应调用 appExit(0)')
+  ok('/exit 空闲时 200 并调用 appExit(0)')
+
+  effects.forEach((entry) => entry.off())
+  assert.equal(routes.size, 0, '效果撤销后路由应全部移除')
+  ok('插件卸载撤销两个路由')
+}
+
+process.stdout.write('\n' + passed + ' checks passed\n')

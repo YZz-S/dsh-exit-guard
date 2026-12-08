@@ -1,0 +1,4 @@
+# dsh-exit-guard bundle patch: 挂载一个 Host 行（客户端半边由同一行按包名加载）。
+- insert:
+    - id: dsh-exit-guard
+      name: '@local/dsh-exit-guard'

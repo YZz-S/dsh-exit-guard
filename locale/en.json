@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Quit button",
+    "description": "Adds a Quit action above Settings in the sidebar foot. Clicking it asks the Host what is still running: if no conversation, subagent, background job, or team task is active, DeepSeek Harness shuts down through its launcher's own graceful stop; if anything is running, a dialog lists it and the process keeps running. Unfinished pending team tasks and active scheduled tasks are shown as notes only. The button needs a launcher that exposes a quit path (dsh web, headless, or a desktop shell); when none exists the dialog says so instead of forcing a process exit."
+  }
+}
