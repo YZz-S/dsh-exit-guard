@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-exit-guard",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "侧栏退出按钮：先确认没有对话、子智能体或任务在跑，再优雅关闭 DeepSeek Harness",
   "type": "module",
