@@ -1,5 +1,7 @@
 # dsh-exit-guard · 退出按钮
 
+[← Back to DeepSeekHarnessPlugins](https://github.com/YZz-S/DeepSeekHarnessPlugins)
+
 侧栏底部（「设置」上方）多出一个 **退出** 按钮。点开它，弹窗里同时给出 **退出** 和 **重启** 两个动作；两者都会先检查现在还有没有东西在跑：
 
 - **没有** 对话、子智能体、后台任务、团队任务在运行 → 通过启动器自己的优雅关停路径关闭 DeepSeek Harness（等同终端里 Ctrl+C 的有界关停：先 dispose 根 fiber，再退出进程）。
@@ -72,14 +74,15 @@
 
 ## 安装 / 更新
 
-本 profile（`web`）的 pnpm 不接受命令行里的本地目录（`pnpm add <dir>`、`link:`、`file:` 都会被当成包名），所以本地插件用 git 规格安装：
+```sh
+# 从 GitHub 安装（推荐）
+dsh plugin --profile web add github:YZz-S/dsh-exit-guard
+```
 
-1. 在插件目录里 `git add -A && git commit`（本目录已初始化 git 仓库）。
-2. 更新时先 `plugin_manager` `remove_bundle`，再用新的 commit 安装：
-   `plugin_manager` `install_bundle`，target 为
-   `git+file:///Users/apple/DeepSeekHarness/PluginInstall/dsh-exit-guard#<commit>`。
+本地开发态安装时，pnpm 不接受命令行里的本地目录（`pnpm add <dir>`、`link:`、`file:` 都会被当成包名），可改用 git 规格：先在插件目录 `git add -A && git commit`，再用
+`git+file://<你的仓库路径>/dsh-exit-guard#<commit>` 作为安装目标。
 
-安装后 Host 行通常经 HMR 直接激活（`list_plugins` 里 fiberPhase 为 `active`），浏览器里新增的 slot 注册也会自动出现；如果界面没变化，刷新一次页面。
+安装后 Host 行通常经 HMR 直接激活（`list_plugins` 里 fiberPhase 为 `active`），浏览器里新增的 slot 注册也会自动出现；如果界面没变化，刷新一次页面。更新时先移除旧包再安装新提交。
 
 ## 自检
 
