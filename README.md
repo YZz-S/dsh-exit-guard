@@ -37,3 +37,27 @@
 - 关停依赖启动器提供的 `appExit`（`dsh web`、`dsh headless` 和桌面外壳都会提供）。拿不到时**不会**自行 `process.exit`，弹窗会说明请在终端停止。
 - 退出会结束整个 DSH 进程：浏览器页面随即断开，后台任务与终端进程按正常关停流程收尾。
 - 本插件不提供“强制退出正在运行的对话”的入口；需要时先在界面里停止对话。
+
+## 安装 / 更新
+
+本 profile（`web`）的 pnpm 不接受命令行里的本地目录（`pnpm add <dir>`、`link:`、`file:` 都会被当成包名），所以本地插件用 git 规格安装：
+
+1. 在插件目录里 `git add -A && git commit`（本目录已初始化 git 仓库）。
+2. 更新时先 `plugin_manager` `remove_bundle`，再用新的 commit 安装：
+   `plugin_manager` `install_bundle`，target 为
+   `git+file:///Users/apple/DeepSeekHarness/PluginInstall/dsh-exit-guard#<commit>`。
+
+安装后 Host 行通常经 HMR 直接激活（`list_plugins` 里 fiberPhase 为 `active`），浏览器里新增的 slot 注册也会自动出现；如果界面没变化，刷新一次页面。
+
+## 自检
+
+```sh
+node scripts/check.mjs         # Host 判定 + 两个路由（假 ctx，10 项）
+node scripts/check-client.mjs  # Client 工厂、slot 注册、文案、忙碌/空闲渲染冒烟（9 项）
+```
+
+## 已核实的范围
+
+- Host：`/api/dsh-exit-guard/status` 在本机 web 进程上返回 200 和实时快照（实测能列出当时在跑的对话）；`appExit` 存在（`exitSupported: true`）。
+- Client：`sidebar.footer.action` 与 `shell.overlay` 两个注册在活动页面上都处于 active。
+- 未在真实浏览器里点过「退出」按钮（点下去会结束本进程，所以保留给用户自己确认）；按钮与弹窗的视觉呈现也留给刷新后目视确认。

@@ -22,7 +22,9 @@
     "icon.svg"
   ],
   "scripts": {
-    "check": "node scripts/check.mjs"
+    "check": "node scripts/check.mjs",
+    "check:client": "node scripts/check-client.mjs",
+    "test": "node scripts/check.mjs && node scripts/check-client.mjs"
   },
   "dsh": {
     "bundle": {
